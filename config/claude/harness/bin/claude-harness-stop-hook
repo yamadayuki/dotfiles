@@ -1,0 +1,11 @@
+#!/usr/bin/env sh
+set -eu
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
+
+SCRIPT="$HOME/dotfiles/config/claude/harness/stop-hook.mjs"
+if [ ! -f "$SCRIPT" ]; then
+  SCRIPT="$HOME/.config/claude-harness/stop-hook.mjs"
+fi
+
+exec zx "$SCRIPT" "$@"

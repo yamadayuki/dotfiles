@@ -27,6 +27,9 @@ dotfiles.default_mode = "symlink"
 "~/.config/herdr-app/layouts/main-prs.json" = "config/herdr/layouts/main-prs.json"
 "~/.config/herdr-app/mods/prs" = { source = "config/herdr/mods/prs", mode = "symlink-each" }
 "~/.config/herdr-app/mods/tasks" = { source = "config/herdr/mods/tasks", mode = "symlink-each" }
+"~/.config/claude-harness" = { source = "config/claude/harness", mode = "symlink-each" }
+"~/.local/bin/claude-harness" = "config/claude/harness/bin/claude-harness"
+"~/.local/bin/claude-harness-stop-hook" = "config/claude/harness/bin/claude-harness-stop-hook"
 
 [bootstrap.packages]
 "brew:nushell" = "latest"
@@ -46,6 +49,7 @@ dotfiles.default_mode = "symlink"
 "brew:starship" = "latest"
 "brew:hunk" = "latest"
 "brew:neovim" = "latest"
+"brew:zx" = "latest"
 
 [bootstrap.macos.keyboard]
 key_repeat = 1

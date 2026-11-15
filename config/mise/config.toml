@@ -48,3 +48,15 @@ depends = [
     "rustupupdate",
     "skillsupdate",
 ]
+
+[tasks.harness]
+description = "Run Claude Code autonomous GitHub Issue/Project harness"
+run = "claude-harness"
+dir = "{{cwd}}"
+interactive = true
+
+[tasks."harness:watch"]
+description = "Watch and run Claude Code autonomous GitHub Issue/Project harness"
+run = "claude-harness --watch"
+dir = "{{cwd}}"
+interactive = true
