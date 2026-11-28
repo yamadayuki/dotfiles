@@ -31,7 +31,7 @@ ${issue.body || "(本文なし)"}
    - 変更をコミットし、\`git push -u origin ${branch}\` で push してください。
    - \`gh pr create\` で Pull Request を作成してください（本文に必ず \`Closes #${issue.number}\` を含めること）。
 4. **CI パス確認と自動マージ**:
-   - PR 作成後、\`gh pr merge --auto --${ctx.mergeMethod} --delete-branch\` または \`gh pr merge --${ctx.mergeMethod} --delete-branch\` を実行してください。
+   - PR 作成後、\`gh pr merge --auto --${ctx.mergeMethod}\` または \`gh pr merge --${ctx.mergeMethod}\` を実行してください（※ worktree 内のため \`--delete-branch\` は付けないこと。ブランチと worktree の片付けはマージ後にハーネスが自動で行います）。
    - ターンを終了しようとすると Stop Hook が自動で CI の完了待機・結果検証を行い、CI が失敗した場合はエラーログを渡してあなたを再稼働させます。PR が MERGED 状態になれば自動的にこのセッションは完了・終了します。
 5. **進行不能（Blocked）時のエスカレーション**:
    - 万が一、仕様の重大な矛盾・権限不足・外部要因等で人間の判断なしには実装不可能な場合は、無理に推測で壊れたコードを出さず、以下を実行してターンを終了してください：
@@ -40,8 +40,22 @@ ${issue.body || "(本文なし)"}
 `.trim();
 }
 
-export function buildSettingsJson() {
-  return {
+export function buildResumePrompt(ctx, issue, branch) {
+  return `
+中断されていた Issue #${issue.number} (${issue.title}) の作業を再開します。
+現在の worktree の状態（\`git status\`, \`git diff\`, \`git log -n 3\`）およびブランチ \`${branch}\` の PR / CI 状態を確認し、残りの実装・テスト・PR作成・CIパス確認・マージ（\`gh pr merge --auto --${ctx.mergeMethod}\`）まで完遂してください。
+`.trim();
+}
+
+export function buildRateLimitResumePrompt(ctx, issue, branch) {
+  return `
+使用量上限（Rate Limit）または一時的な API エラーが解除されたため、Issue #${issue.number} (${issue.title}) の作業を自動再開します。
+中断箇所の直前から処理を再開し、現在の worktree（\`git status\`, \`git diff\`, \`git log -n 3\`）およびブランチ \`${branch}\` の PR / CI 状態を確認して、残りの実装・テスト・PR作成・CIパス確認・マージ（\`gh pr merge --auto --${ctx.mergeMethod}\`）まで完遂してください。
+`.trim();
+}
+
+export function buildSettingsJson(opts = {}) {
+  const settings = {
     permissions: {
       allow: [
         "Bash(git status*)",
@@ -98,11 +112,28 @@ export function buildSettingsJson() {
           ],
         },
       ],
+      StopFailure: [
+        {
+          hooks: [
+            {
+              type: "command",
+              command: STOP_HOOK_BIN,
+              timeout: 60,
+            },
+          ],
+        },
+      ],
     },
   };
+
+  if (opts.remoteControl) {
+    settings.remoteControlAtStartup = true;
+  }
+
+  return settings;
 }
 
-export async function runIssueSession(ctx, issue, opts) {
+export async function runIssueSession(ctx, issue, opts, resumeTask = null) {
   const { branch, worktreePath } = await prepareWorktree(ctx, issue.number);
   const tmpDir = await fs.mkdtemp(
     path.join(os.tmpdir(), `claude-harness-${ctx.name}-${issue.number}-`),
@@ -121,22 +152,32 @@ export async function runIssueSession(ctx, issue, opts) {
     defaultBranch: ctx.defaultBranch,
     mergeMethod: ctx.mergeMethod,
     maxRetries: opts.maxRetries,
-    retryCount: 0,
+    retryCount: resumeTask?.retryCount ?? 0,
     blockedLabel: opts.blockedLabel,
     inProgressLabel: opts.inProgressLabel,
     status: "running",
     reason: null,
     commentPosted: false,
-    sessionId: null,
+    sessionId: resumeTask?.sessionId ?? null,
     prNumber: null,
     prUrl: null,
     claudePid: null,
+    rateLimitKind: null,
+    rateLimitError: null,
+    rateLimitMessage: null,
+    resetAt: null,
   };
 
   await fs.writeJson(stateFile, initialState, { spaces: 2 });
-  await fs.writeJson(settingsFile, buildSettingsJson(), { spaces: 2 });
+  await fs.writeJson(settingsFile, buildSettingsJson(opts), { spaces: 2 });
 
-  const prompt = buildPrompt(ctx, issue, branch, opts);
+  const isResuming = Boolean(resumeTask && (resumeTask.forceResume || !opts.fresh));
+  const prompt = isResuming
+    ? resumeTask.resumeReason === "rate_limit" || resumeTask.resumeReason === "transient"
+      ? buildRateLimitResumePrompt(ctx, issue, branch)
+      : buildResumePrompt(ctx, issue, branch)
+    : buildPrompt(ctx, issue, branch, opts);
+
   const claudeArgs = ["--permission-mode", "auto", "--settings", settingsFile];
   if (opts.model) {
     claudeArgs.push("--model", opts.model);
@@ -144,16 +185,29 @@ export async function runIssueSession(ctx, issue, opts) {
   if (opts.effort) {
     claudeArgs.push("--effort", opts.effort);
   }
+  if (opts.remoteControl) {
+    const sessionTitle = `${ctx.name} #${issue.number}: ${issue.title}`.slice(0, 80);
+    claudeArgs.push("--remote-control", sessionTitle);
+  }
+  if (isResuming) {
+    if (resumeTask.sessionId) {
+      claudeArgs.push("--resume", resumeTask.sessionId);
+    } else {
+      claudeArgs.push("--continue");
+    }
+  }
   claudeArgs.push(prompt);
 
-  const modelInfo = [
+  const metaInfo = [
+    isResuming ? (resumeTask.sessionId ? `resume: ${resumeTask.sessionId.slice(0, 8)}` : "continue") : null,
     opts.model ? `model: ${opts.model}` : null,
     opts.effort ? `effort: ${opts.effort}` : null,
+    opts.remoteControl ? "remote-control: on" : null,
   ]
     .filter(Boolean)
     .join(", ");
   log(
-    `Launching Claude Code TUI for Issue #${issue.number}: ${chalk.bold(issue.title)}${modelInfo ? ` (${modelInfo})` : ""}`,
+    `${isResuming ? "Resuming" : "Launching"} Claude Code TUI for Issue #${issue.number}: ${chalk.bold(issue.title)}${metaInfo ? ` (${metaInfo})` : ""}`,
   );
 
   await new Promise((resolve, reject) => {

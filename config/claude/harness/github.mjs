@@ -355,7 +355,7 @@ async function resolveProjectV2(ctx, opts) {
   throw new Error(`GitHub Project matching "${spec.title}" not found.`);
 }
 
-async function fetchProjectQueue(ctx, opts) {
+async function fetchProjectQueue(ctx, opts, activeIssueNumber = null) {
   const proj = await resolveProjectV2(ctx, opts);
   log(`Using GitHub Project #${proj.number}: "${proj.title}" (${proj.url})`);
 
@@ -370,15 +370,16 @@ async function fetchProjectQueue(ctx, opts) {
     if (content.repository?.nameWithOwner?.toLowerCase() !== ctx.repo.toLowerCase()) continue;
     if (content.state !== "OPEN") continue;
 
+    const isPausedActive = activeIssueNumber !== null && content.number === activeIssueNumber;
     const statusName = (item.fieldValueByName?.name ?? "").trim().toLowerCase();
-    if (!readyStatuses.has(statusName)) continue;
+    if (!isPausedActive && !readyStatuses.has(statusName)) continue;
 
     const labels = content.labels?.nodes ?? [];
     if (isEpicIssue(content.title, labels)) {
       log(`Skipping Epic Issue #${content.number}: ${content.title}`);
       continue;
     }
-    if (isExcludedByLabels(labels, opts)) continue;
+    if (!isPausedActive && isExcludedByLabels(labels, opts)) continue;
 
     eligible.push({
       number: content.number,
@@ -398,7 +399,7 @@ async function fetchProjectQueue(ctx, opts) {
   return eligible;
 }
 
-async function fetchLabelQueue(ctx, opts) {
+async function fetchLabelQueue(ctx, opts, activeIssueNumber = null) {
   if (opts.issue) {
     const r = await $`gh issue view ${String(opts.issue)} --repo ${ctx.repo} --json number,title,body,state,labels,url`
       .nothrow()
@@ -425,18 +426,19 @@ async function fetchLabelQueue(ctx, opts) {
 
   for (const issue of issues) {
     if (isEpicIssue(issue.title, issue.labels)) continue;
-    if (isExcludedByLabels(issue.labels, opts)) continue;
-    if (!opts.all && !hasReadyLabel(issue.labels, opts)) continue;
+    const isPausedActive = activeIssueNumber !== null && issue.number === activeIssueNumber;
+    if (!isPausedActive && isExcludedByLabels(issue.labels, opts)) continue;
+    if (!isPausedActive && !opts.all && !hasReadyLabel(issue.labels, opts)) continue;
     eligible.push(issue);
   }
   return eligible;
 }
 
-export async function fetchNextQueue(ctx, opts) {
+export async function fetchNextQueue(ctx, opts, activeIssueNumber = null) {
   if (opts.project && !opts.issue) {
-    return fetchProjectQueue(ctx, opts);
+    return fetchProjectQueue(ctx, opts, activeIssueNumber);
   }
-  return fetchLabelQueue(ctx, opts);
+  return fetchLabelQueue(ctx, opts, activeIssueNumber);
 }
 
 export async function claimIssue(ctx, issue, opts) {
@@ -460,6 +462,26 @@ export async function claimIssue(ctx, issue, opts) {
 
   if (issue.projectMeta) {
     await setProjectItemStatus(issue.projectMeta, ["in progress", "in_progress", "doing", "active"]);
+  }
+}
+
+export async function pauseIssue(ctx, issue, opts) {
+  const args = [
+    "issue",
+    "edit",
+    String(issue.number),
+    "--repo",
+    ctx.repo,
+    "--remove-label",
+    opts.inProgressLabel,
+  ];
+  if (!opts.project && !opts.all && opts.readyLabels.length > 0) {
+    args.push("--add-label", opts.readyLabels[0]);
+  }
+  await $`gh ${args}`.nothrow().quiet();
+
+  if (issue.projectMeta) {
+    await setProjectItemStatus(issue.projectMeta, ["todo", "to do", "ready", "backlog"]);
   }
 }
 

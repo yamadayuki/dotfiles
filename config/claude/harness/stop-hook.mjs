@@ -3,6 +3,7 @@
 import { spawn } from "node:child_process";
 const { $, fs, sleep } = globalThis;
 import { evaluateRollup, evaluateWorkflowRuns, fetchFailedCiLog } from "./ci.mjs";
+import { classifyHookLimit, readTranscriptTailError } from "./rate-limit.mjs";
 
 $.verbose = false;
 
@@ -60,6 +61,29 @@ async function main() {
     await fs.writeJson(stateFile, state, { spaces: 2 });
   }
 
+  // 0. Check StopFailure / usage limit / rate limit / fatal API error before PR/Blocked checks
+  const transcriptInfo = hookInput.transcript_path
+    ? readTranscriptTailError(hookInput.transcript_path)
+    : null;
+  const limitInfo = classifyHookLimit(hookInput, transcriptInfo);
+  if (limitInfo.kind === "rate_limit" || limitInfo.kind === "transient") {
+    await finishAndExitTui(stateFile, state, {
+      status: "rate_limited",
+      rateLimitKind: limitInfo.kind,
+      rateLimitError: limitInfo.errorType,
+      rateLimitMessage: String(limitInfo.message ?? "").slice(0, 500),
+      resetAt: limitInfo.resetAt ? limitInfo.resetAt.toISOString() : null,
+    });
+  }
+  if (limitInfo.kind === "fatal") {
+    await finishAndExitTui(stateFile, state, {
+      status: "fatal_error",
+      rateLimitKind: "fatal",
+      rateLimitError: limitInfo.errorType,
+      rateLimitMessage: String(limitInfo.message ?? "").slice(0, 500),
+    });
+  }
+
   // 1. Check Issue labels (Did Claude mark it as blocked?)
   const issueRes = await $`gh issue view ${String(state.issueNumber)} --repo ${state.repo} --json state,labels`
     .nothrow()
@@ -94,7 +118,7 @@ async function main() {
         `[Harness Stop Hook (${state.retryCount}/${state.maxRetries})] ` +
           `まだブランチ \`${state.branch}\` の Pull Request が作成されていません。\n` +
           `1. 実装とローカルテストを完了し、変更をコミットして \`git push -u origin ${state.branch}\` してください。\n` +
-          `2. \`gh pr create\`（本文に \`Closes #${state.issueNumber}\` を含める）で PR を作成し、マージ（\`gh pr merge --auto --${state.mergeMethod} --delete-branch\`）まで実行してください。\n` +
+          `2. \`gh pr create\`（本文に \`Closes #${state.issueNumber}\` を含める）で PR を作成し、マージ（\`gh pr merge --auto --${state.mergeMethod}\`）まで実行してください。\n` +
           `3. もし仕様不明や権限・環境の問題で進行不可能な場合は、\`gh issue comment ${state.issueNumber} --body "..."\` で理由をコメントした上で \`gh issue edit ${state.issueNumber} --add-label ${state.blockedLabel}\` を実行してください。`,
       );
     } else {
@@ -197,7 +221,7 @@ async function main() {
       await $`gh pr ready ${String(pr.number)} --repo ${state.repo}`.nothrow().quiet();
     }
 
-    const mergeRes = await $`gh pr merge ${String(pr.number)} --repo ${state.repo} --${state.mergeMethod} --delete-branch`
+    const mergeRes = await $`gh pr merge ${String(pr.number)} --repo ${state.repo} --${state.mergeMethod}`
       .nothrow()
       .quiet();
 

@@ -1,6 +1,13 @@
-const { $, chalk } = globalThis;
+const { $, chalk, sleep } = globalThis;
 import { extractDependencies } from "./github.mjs";
 import { log, warn } from "./log.mjs";
+import {
+  computeWaitMs,
+  formatDuration,
+  formatResumeClock,
+  isStrictLimitBanner,
+  parseResetTime,
+} from "./rate-limit.mjs";
 
 // Deterministic topological sort given a list of issues and a Map<number, number[]> of dependencies
 export function topologicalSortIssues(issues, depMap) {
@@ -103,7 +110,33 @@ export async function planIssueOrder(ctx, issues, opts) {
     args.push("--model", opts.model);
   }
 
-  const res = await $({ input: prompt })`claude ${args}`.nothrow().quiet();
+  let res = await $({ input: prompt })`claude ${args}`.nothrow().quiet();
+  if (res.exitCode !== 0 && !opts.dryRun) {
+    const combined = `${res.stdout}\n${res.stderr}`.trim();
+    if (isStrictLimitBanner(combined) || /rate.?limit|429|overloaded|529/i.test(combined)) {
+      const resetAt = parseResetTime(combined)?.resetAt ?? null;
+      const { waitMs } = computeWaitMs({
+        kind: "rate_limit",
+        errorType: "rate_limit",
+        resetAt,
+        consecutiveHits: 0,
+        bufferSec: opts.limitBuffer ?? 60,
+      });
+      const maxWait = opts.maxLimitWait ?? 360;
+      if (!(maxWait > 0 && waitMs > maxWait * 60_000)) {
+        const targetMs = Date.now() + waitMs;
+        warn(
+          `Dependency planner hit rate limit. Waiting ${formatDuration(waitMs)} (until ${formatResumeClock(targetMs)}) before retrying...`,
+        );
+        while (Date.now() < targetMs) {
+          const remaining = targetMs - Date.now();
+          if (remaining <= 0) break;
+          await sleep(Math.min(30_000, remaining));
+        }
+        res = await $({ input: prompt })`claude ${args}`.nothrow().quiet();
+      }
+    }
+  }
   if (res.exitCode !== 0) {
     warn(`Dependency planner call failed (${res.stderr.trim() || "exit " + res.exitCode}). Falling back to explicit dependency sort.`);
     return {
