@@ -27,6 +27,17 @@ for packages, macOS defaults, and the login shell):
 - **mise** — global `[settings]`/`[tasks]` (e.g. `mise run up` to upgrade
   Homebrew/mise/rustup), merged via `~/.config/mise/conf.d/00-dotfiles.toml`
 
+- **Agent skills** — my own user-level skills for Claude Code and Antigravity in
+  `config/skills/` (`pre-flight-intent` before non-trivial work, `review-guard`
+  before merging). Not linked by mise: install them with the `skills` CLI, which
+  copies them to `~/.agents/skills/` and symlinks them into `~/.claude/skills/` and
+  `~/.gemini/config/skills/`. `mise run up` (`skillsupdate`) then keeps them current
+  with the other global skills:
+
+  ```bash
+  pnpx skills add yamadayuki/dotfiles -g -a claude-code -a antigravity -s pre-flight-intent -s review-guard -y
+  ```
+
 CLI tools (fish, Neovim, hunk, ripgrep, fzf, starship, …) are installed as
 `brew:` packages through `[bootstrap.packages]`.
 
