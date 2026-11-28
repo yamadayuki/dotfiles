@@ -29,13 +29,16 @@ for packages, macOS defaults, and the login shell):
 
 - **Agent skills** — my own user-level skills for Claude Code and Antigravity in
   `config/skills/` (`pre-flight-intent` before non-trivial work, `review-guard`
-  before merging). Not linked by mise: install them with the `skills` CLI, which
+  before merging, and a monthly `skill-retro` that reviews how those two were
+  actually used from local Claude Code / Antigravity history and keeps its notes
+  in `~/.local/state/skill-retro/`, never in this public repo). Not linked by
+  mise: install them with the `skills` CLI, which
   copies them to `~/.agents/skills/` and symlinks them into `~/.claude/skills/` and
   `~/.gemini/config/skills/`. `mise run up` (`skillsupdate`) then keeps them current
   with the other global skills:
 
   ```bash
-  pnpx skills add yamadayuki/dotfiles -g -a claude-code -a antigravity -s pre-flight-intent -s review-guard -y
+  pnpx skills add yamadayuki/dotfiles -g -a claude-code -a antigravity -s pre-flight-intent -s review-guard -s skill-retro -y
   ```
 
 CLI tools (fish, Neovim, hunk, ripgrep, fzf, starship, …) are installed as
