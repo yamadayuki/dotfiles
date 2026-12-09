@@ -58,6 +58,8 @@ let append_paths = [
     ($home | path join "Library" "pnpm")
     ($home | path join ".antigravity-ide" "antigravity-ide" "bin")
     ($home | path join ".vite-plus" "bin")
+    # Lowest priority: Docker Desktop (system install) links its CLI tools here
+    "/usr/local/bin"
 ]
 
 # Build sanitized PATH list (only existing paths, preserving order and removing duplicates)
@@ -123,13 +125,18 @@ $env.PNPM_HOME = ($home | path join "Library" "pnpm")
 # script takes effect on the same startup. Regenerated when the binary found in
 # PATH is newer than its script: the Homebrew symlink is relinked on upgrade and
 # `mise self-update` rewrites the binary (both without spawning the tool).
+# `mise activate` also bakes the current PATH into its script, so mise's script
+# records that PATH on its first line and is regenerated when the PATH built
+# above differs.
 # -----------------------------------------------------------------------------
 let nu_cache_dir = ($home | path join ".cache" "nushell")
 mkdir $nu_cache_dir
 
+let path_stamp = $"# PATH=($env.PATH | str join (char esep))"
+
 for tool in [
     { name: "zoxide", init: {|| ^zoxide init nushell } }
-    { name: "mise", init: {|| ^mise activate nu } }
+    { name: "mise", init: {|| ^mise activate nu }, baked_path: true }
 ] {
     let bin = (which $tool.name | get 0?.path?)
     if $bin == null {
@@ -137,9 +144,17 @@ for tool in [
     }
 
     let script = ($nu_cache_dir | path join $"($tool.name).nu")
-    let stale = (not ($script | path exists)) or ((ls $bin | get 0.modified) > (ls $script | get 0.modified))
+    let baked_path = ($tool.baked_path? | default false)
+    let stale = (
+        (not ($script | path exists))
+        or ((ls $bin | get 0.modified) > (ls $script | get 0.modified))
+        or ($baked_path and (open --raw $script | lines | get 0? | default "") != $path_stamp)
+    )
     if $stale {
-        try { do $tool.init | save -f $script }
+        try {
+            let body = (do $tool.init)
+            (if $baked_path { $"($path_stamp)\n($body)" } else { $body }) | save -f $script
+        }
     }
 }
 
