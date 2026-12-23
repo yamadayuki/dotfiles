@@ -15,7 +15,7 @@ export def get_fish_completer [] {
         let cmd = ($place.command | str replace --all "'" "\\'" | str join " ")
         try {
             fish --command $"complete '--do-complete=($cmd)'"
-            | from tsv --flexible --noheaders --no-infer
+            | from tsv --flexible --noheaders
             | rename value description
             | update value {|row|
                 let val = $row.value

@@ -127,7 +127,8 @@ $env.PNPM_HOME = ($home | path join "Library" "pnpm")
 # `mise self-update` rewrites the binary (both without spawning the tool).
 # `mise activate` also bakes the current PATH into its script, so mise's script
 # records that PATH on its first line and is regenerated when the PATH built
-# above differs.
+# above differs. Editing an `init` below does not regenerate a script; delete
+# it from ~/.cache/nushell to apply the change.
 # -----------------------------------------------------------------------------
 let nu_cache_dir = ($home | path join ".cache" "nushell")
 mkdir $nu_cache_dir
@@ -136,7 +137,16 @@ let path_stamp = $"# PATH=($env.PATH | str join (char esep))"
 
 for tool in [
     { name: "zoxide", init: {|| ^zoxide init nushell } }
-    { name: "mise", init: {|| ^mise activate nu }, baked_path: true }
+    # mise 2026.12.15 emits `from csv --no-infer` and a positional `context`
+    # completer input, both deprecated in Nushell 0.118. Fixed upstream in
+    # jdx/mise#17257 but unreleased; these replacements match nothing once a
+    # fixed mise is installed, and can then be dropped.
+    { name: "mise", init: {||
+        ^mise activate nu
+        | str replace --all "from csv --noheaders --no-infer" "from csv --noheaders"
+        | str replace '"nu-complete mise" [context: string]' '"nu-complete mise" [buffer: string]'
+        | str replace '--line $context' '--line $buffer'
+    }, baked_path: true }
 ] {
     let bin = (which $tool.name | get 0?.path?)
     if $bin == null {
